@@ -1,4 +1,14 @@
-RewriteEngine On
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^ index.php [L]
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  # No RewriteBase here on purpose: Apache then uses this folder's own path,
+  # so the app works both at the domain root and inside a subfolder.
+
+  # Let real files and directories through untouched
+  # (styles.css, script.js, favicon, etc.)
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # Everything else goes to this folder's index.php
+  RewriteRule ^ index.php [L]
+</IfModule>
