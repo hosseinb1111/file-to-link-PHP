@@ -17,6 +17,65 @@ const DB_NAME = 'if0_XXXXXXXX_drops';        // database name
 const DB_USER = 'if0_XXXXXXXX';              // MySQL user (NOT the db name!)
 const DB_PASS = 'your-password-here';
 
+/* Warnings and notices must never be printed into a page. They go to the
+ * server log instead. */
+ini_set('display_errors', '0');
+error_reporting(E_ALL);
+
+/* True when this request is the upload API, which must always answer JSON. */
+function is_upload_request(): bool
+{
+    if (($_GET['api'] ?? '') === 'upload') {
+        return true;
+    }
+    $path = (string)parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+    return strpos($path, '/api/upload') !== false;
+}
+
+/* Send a JSON reply. Anything printed earlier in this request (stray
+ * whitespace, warnings, a half-rendered error page) is thrown away first,
+ * so the client always receives clean JSON. */
+function api_json(array $payload, int $status = 200): void
+{
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    if (!headers_sent()) {
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+    }
+    $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    echo $json !== false ? $json : '{"ok":false,"error":"could not encode reply"}';
+}
+
+/* Buffer output only for the upload API. Pages and binary downloads stay
+ * unbuffered so large files are not held in memory twice. */
+if (is_upload_request()) {
+    ob_start();
+}
+
+/* If PHP dies mid-request (out of memory, time limit, uncaught error), this
+ * still returns JSON to the upload client instead of a raw PHP error page. */
+register_shutdown_function(function (): void {
+    $err = error_get_last();
+    $fatal = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR];
+    if ($err === null || !in_array($err['type'], $fatal, true)) {
+        return;
+    }
+    error_log('[drop] fatal: ' . $err['message'] . ' in ' . $err['file'] . ':' . $err['line']);
+    if (is_upload_request()) {
+        api_json(['ok' => false, 'error' => 'server error: ' . $err['message']], 500);
+    }
+});
+
+/* =========================================================================
+ * CONFIG — edit these four constants only
+ * ========================================================================= */
+const DB_HOST = 'sql103.infinityfree.com';   // your MySQL host
+const DB_NAME = 'if0_43568305_a';        // database name
+const DB_USER = 'if0_43568305';              // MySQL user (NOT the db name!)
+const DB_PASS = 'BtDrTsOYg3cDO';
+
 const MAX_UPLOAD = 50 * 1024 * 1024;         // 50 MB
 const CODE_LEN   = 8;                        // length of the random code
 
@@ -42,6 +101,12 @@ function db(): PDO
             ]
         );
     } catch (PDOException $e) {
+        error_log('[drop] db connect failed: ' . $e->getMessage());
+        if (is_upload_request()) {
+            // The upload client expects JSON; an HTML page here looks like "garbage".
+            api_json(['ok' => false, 'error' => 'database connection failed: ' . $e->getMessage()], 500);
+            exit;
+        }
         http_response_code(500);
         header('Content-Type: text/html; charset=utf-8');
         $msg = htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8');
@@ -150,328 +215,46 @@ function start(string $title): void
 {
     header('Content-Type: text/html; charset=utf-8');
     $favicon = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'"
-             . "%3E%3Cpath d='M16 3c-4 6-9 11-9 16a9 9 0 0 0 18 0c0-5-5-10-9-16z' fill='%232563eb'/%3E%3C/svg%3E";
+             . "%3E%3Cpath d='M16 3c-4 6-9 11-9 16a9 9 0 0 0 18 0c0-5-5-10-9-16z' fill='%2310b981'/%3E%3C/svg%3E";
+    $css = h(u('/styles.css'));
+    $js  = h(u('/script.js'));
 
-    echo "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">";
+    echo "<!doctype html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\">";
     echo "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
     echo "<title>" . h($title) . "</title>";
     echo "<link rel=\"icon\" type=\"image/svg+xml\" href=\"" . $favicon . "\">";
-    ?>
-<script>
-  (function () {
-    try {
-      var t = localStorage.getItem('fs_theme');
-      if (!t) t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', t);
-    } catch (e) {}
-  })();
-</script>
-<style>
-  :root {
-    --bg: #0b0b10;
-    --bg-glow1: rgba(16,185,129,.10);
-    --bg-glow2: rgba(167,139,250,.07);
-    --surface: #14141c;
-    --fill: rgba(255,255,255,.035);
-    --fill-hv: rgba(255,255,255,.07);
-    --fill-strong: rgba(255,255,255,.06);
-    --fill-input: rgba(255,255,255,.04);
-    --ln: rgba(255,255,255,.08);
-    --ln2: rgba(255,255,255,.14);
-    --tx: #eceff5;
-    --tx2: #9aa4b2;
-    --tx3: #5f6a79;
-    --ac: #10b981;
-    --ac-txt: #34d399;
-    --ac0: rgba(16,185,129,.07);
-    --ac-ln: rgba(16,185,129,.25);
-    --rd: #f87171;
-    --rd1: rgba(248,113,113,.13);
-    --err-tx: #fca5a5;
-    --ok-bg: rgba(16,185,129,.07);
-    --code-bg: #0f0f16;
-    --sh: 0 1px 2px rgba(0,0,0,.4), 0 8px 26px rgba(0,0,0,.3);
-    --e: cubic-bezier(.4,0,.2,1);
-  }
-  html[data-theme="light"] {
-    --bg: #f3f5f9;
-    --bg-glow1: rgba(5,150,105,.08);
-    --bg-glow2: rgba(124,58,237,.05);
-    --surface: #ffffff;
-    --fill: rgba(255,255,255,.8);
-    --fill-hv: rgba(255,255,255,.95);
-    --fill-strong: rgba(15,23,42,.05);
-    --fill-input: rgba(255,255,255,.9);
-    --ln: rgba(15,23,42,.09);
-    --ln2: rgba(15,23,42,.16);
-    --tx: #111826;
-    --tx2: #54606f;
-    --tx3: #828d9b;
-    --ac: #059669;
-    --ac-txt: #047857;
-    --ac0: rgba(5,150,105,.06);
-    --ac-ln: rgba(5,150,105,.28);
-    --rd: #dc2626;
-    --rd1: rgba(220,38,38,.10);
-    --err-tx: #b91c1c;
-    --ok-bg: rgba(5,150,105,.06);
-    --code-bg: #f1f5f9;
-    --sh: 0 1px 2px rgba(15,23,42,.05), 0 8px 24px rgba(15,23,42,.07);
-  }
+    echo "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">";
+    echo "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>";
+    echo "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap\">";
+    echo "<link rel=\"stylesheet\" href=\"{$css}\">";
+    // Runs before first paint so the saved theme never flashes.
+    echo "<script>(function(){try{var t=localStorage.getItem('fs_theme');"
+       . "if(!t)t=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';"
+       . "document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>";
+    echo "<script src=\"{$js}\" defer></script>";
+    echo "</head><body>";
+    echo '<div class="bgw" aria-hidden="true"><i></i><i></i></div>';
+}
 
-  * { box-sizing: border-box; }
-  html, body { margin: 0; min-height: 100%; }
-  body {
-    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    background-color: var(--bg);
-    background-image:
-      radial-gradient(circle at 92% -8%, var(--bg-glow1), transparent 42%),
-      radial-gradient(circle at 4% 112%, var(--bg-glow2), transparent 40%);
-    color: var(--tx);
-    padding: 40px 20px;
-    transition: background-color .4s var(--e), color .4s var(--e);
-  }
-
-  .wrap { max-width: 560px; margin: 0 auto; }
-
-  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; letter-spacing: -.01em; }
-  .sub { color: var(--tx2); margin: 0 0 24px; font-size: 14px; }
-
-  .drop {
-    display: block; width: 100%;
-    border: 1.5px dashed var(--ln2); border-radius: 14px;
-    padding: 36px 20px; text-align: center; cursor: pointer;
-    background: var(--fill-input); transition: .15s var(--e); font: inherit; color: inherit;
-  }
-  .drop:hover, .drop.over { border-color: var(--ac); background: var(--ac0); }
-  .drop .big { font-weight: 500; margin-bottom: 2px; }
-  .drop .small { color: var(--tx2); font-size: 13px; }
-
-  .or { text-align: center; color: var(--tx3); font-size: 12px; margin: 20px 0; }
-
-  textarea {
-    width: 100%; border: 1px solid var(--ln2); background: var(--fill-input);
-    border-radius: 11px; padding: 12px; color: var(--tx); outline: none;
-    font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace;
-    resize: vertical; min-height: 100px;
-  }
-  textarea:focus { border-color: var(--ac); }
-  .row-between {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-top: 8px; font-size: 12px; color: var(--tx2);
-  }
-
-  button, .btn {
-    display: inline-block; padding: 7px 14px; border-radius: 9px;
-    border: 1px solid var(--ln); background: var(--fill-strong); color: var(--tx);
-    font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
-    text-decoration: none; transition: .12s var(--e);
-  }
-  button:hover, .btn:hover { background: var(--fill-hv); text-decoration: none; }
-  .primary { background: linear-gradient(135deg, #10b981, #059669); border-color: transparent; color: #ffffff; }
-  .primary:hover { background: linear-gradient(135deg, #10b981, #059669); filter: brightness(1.08); }
-  button:disabled { opacity: .5; cursor: not-allowed; }
-
-  .progress { display: none; margin-top: 16px; }
-  .progress.on { display: block; }
-  .progress .info {
-    display: flex; justify-content: space-between;
-    font-size: 12px; color: var(--tx2); margin-bottom: 6px;
-  }
-  .progress .track { height: 4px; background: var(--fill-strong); border-radius: 2px; overflow: hidden; }
-  .progress .fill {
-    height: 100%; width: 0; background: var(--ac);
-    transition: width .1s linear;
-  }
-
-  .result {
-    display: none; margin-top: 16px; padding: 12px; border-radius: 11px;
-    border: 1px solid var(--ln); background: var(--fill);
-  }
-  .result.on { display: block; }
-  .result.ok  { border-color: var(--ac-ln); background: var(--ok-bg); }
-  .result.err { border-color: rgba(248,113,113,.3); background: var(--rd1); color: var(--err-tx); }
-  .result .label {
-    font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
-    color: var(--tx2); margin-bottom: 6px;
-  }
-  .result.ok .label { color: var(--ac-txt); }
-  .result .row-between { margin-top: 0; gap: 6px; }
-  .result input {
-    flex: 1; min-width: 0; padding: 7px 10px;
-    border: 1px solid var(--ln2); border-radius: 9px;
-    background: var(--fill-input); color: var(--tx);
-    font: 13px ui-monospace, Menlo, Consolas, monospace;
-  }
-
-  footer {
-    margin-top: 40px; text-align: center;
-    font-size: 12px; color: var(--tx3);
-  }
-
-  .meta {
-    display: flex; justify-content: space-between; align-items: flex-start;
-    gap: 12px; flex-wrap: wrap; margin-bottom: 16px;
-  }
-  .meta .name { font-weight: 600; word-break: break-all; margin-bottom: 2px; }
-  .meta .info { font-size: 13px; color: var(--tx2); }
-  .meta .actions { display: flex; gap: 6px; }
-
-  .preview {
-    border: 1px solid var(--ln); border-radius: 14px; background: var(--fill);
-    padding: 14px; max-height: 60vh; overflow: auto;
-  }
-  .preview pre {
-    margin: 0;
-    font: 13px/1.55 ui-monospace, Menlo, Consolas, monospace;
-    white-space: pre-wrap; word-break: break-word;
-    background: var(--code-bg); color: var(--tx);
-  }
-  .preview img { max-width: 100%; display: block; margin: 0 auto; }
-  .preview .note { color: var(--tx2); text-align: center; padding: 30px 0; }
-
-  .back {
-    display: inline-block; color: var(--tx2); font-size: 13px;
-    margin-bottom: 20px;
-  }
-  .back:hover { color: var(--tx); text-decoration: none; }
-
-  .nf { text-align: center; padding: 60px 20px; }
-  .nf h1 { font-size: 48px; font-weight: 700; margin: 0 0 8px; }
-  .nf p  { color: var(--tx2); margin: 0 0 20px; }
-
-  /* ---- theme toggle ---- */
-  .theme-toggle {
-    position: fixed;
-    top: 16px;
-    right: 16px;
-    z-index: 50;
-    width: 38px;
-    height: 38px;
-    display: grid;
-    place-items: center;
-    border-radius: 9px;
-    border: 1px solid var(--ln);
-    background: var(--fill-strong);
-    color: var(--tx2);
-    cursor: pointer;
-    padding: 0;
-    transition: all .2s var(--e);
-    -webkit-tap-highlight-color: transparent;
-  }
-  .theme-toggle:hover { color: var(--tx); background: var(--fill-hv); }
-  .theme-toggle:focus-visible { outline: 1.5px solid var(--ac); outline-offset: 2px; }
-  .theme-toggle svg { width: 18px; height: 18px; }
-  .theme-toggle .i-sun { display: none; }
-  html[data-theme="light"] .theme-toggle .i-sun { display: block; }
-  html[data-theme="light"] .theme-toggle .i-moon { display: none; }
-
-  /* ---- footer credit ---- */
-  .footer-bottom {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    max-width: 560px;
-    margin: 12px auto 0;
-    padding-top: 14px;
-    border-top: 1px solid var(--ln);
-    color: var(--tx3);
-    font-size: .7rem;
-    line-height: 1.7;
-    text-align: center;
-  }
-
-  .footer-bottom .heart,
-  .footer-bottom .coffee {
-    display: inline-block;
-    font-size: 1em;
-    line-height: 1;
-    transform-origin: center;
-  }
-
-  .footer-bottom .heart { animation: heart-beat 1.8s ease-in-out infinite; }
-
-  @keyframes heart-beat {
-    0%, 100% { transform: scale(1); }
-    15%      { transform: scale(1.25); }
-    30%      { transform: scale(1); }
-    45%      { transform: scale(1.15); }
-  }
-
-  .footer-bottom .coffee { animation: coffee-bob 2.6s ease-in-out infinite; }
-
-  @keyframes coffee-bob {
-    0%, 100% { transform: translateY(0) rotate(0deg); }
-    40%      { transform: translateY(-2px) rotate(-6deg); }
-    70%      { transform: translateY(0) rotate(3deg); }
-  }
-
-  .footer-bottom .credit-name {
-    color: var(--tx2);
-    font-weight: 700;
-  }
-
-  .github-link {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    margin-left: 2px;
-    color: var(--tx2);
-    background: var(--fill-strong);
-    border: 1px solid var(--ln);
-    border-radius: 50%;
-    text-decoration: none;
-    transition: transform .22s ease, background .22s ease,
-                color .22s ease, border-color .22s ease;
-  }
-  .github-link:hover {
-    transform: scale(1.12) translateY(-1px);
-    background: var(--ac);
-    color: #fff;
-    border-color: var(--ac);
-  }
-  .github-link:active        { transform: scale(.94); }
-  .github-link:focus-visible { outline: 2px solid var(--ac); outline-offset: 3px; }
-  .github-link svg { display: block; width: 14px; height: 14px; fill: currentColor; }
-
-  @media (prefers-reduced-motion: reduce) {
-    .footer-bottom .heart,
-    .footer-bottom .coffee { animation: none !important; }
-    .github-link           { transition: none !important; }
-  }
-
-  @media (max-width: 400px) {
-    .footer-bottom { font-size: .65rem; }
-  }
-</style>
-</head><body>
-<button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch between light and dark mode" title="Switch theme">
-  <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
-  <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
-</button>
-<script>
-  (function () {
-    var root = document.documentElement;
-    var btn = document.getElementById('themeToggle');
-    if (!btn) return;
-    btn.addEventListener('click', function () {
-      var next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-      root.setAttribute('data-theme', next);
-      try { localStorage.setItem('fs_theme', next); } catch (e) {}
-    });
-  })();
-</script>
-<?php
+function theme_toggle(): void
+{
+    echo '<button class="ib theme-toggle" id="themeToggle" type="button"'
+       . ' aria-label="Switch between light and dark mode" title="Switch theme">'
+       . '<svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"'
+       . ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+       . '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>'
+       . '<svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"'
+       . ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+       . '<circle cx="12" cy="12" r="4"/>'
+       . '<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41'
+       . 'M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>'
+       . '</button>';
 }
 
 function end_page(): void
 {
-    echo '<footer>small drop tool · php ' . PHP_VERSION . '</footer>';
-
+    echo '<footer class="foot">';
+    echo '<div class="ver-line">small drop tool · php ' . h(PHP_VERSION) . '</div>';
     echo <<<'HTML'
 <div class="footer-bottom">
   <span>Created with</span>
@@ -480,22 +263,19 @@ function end_page(): void
   <span class="coffee" role="img" aria-label="coffee">☕</span>
   <span>by</span>
   <span class="credit-name">Hossein Seyed Bagheri</span>
-  <a
-    class="github-link"
-    href="https://github.com/hosseinb1111/file-to-link-PHP"
-    target="_blank"
-    rel="noopener noreferrer"
-    aria-label="View project on GitHub"
-    title="View on GitHub"
-  >
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"
-         aria-hidden="true" focusable="false">
-      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.950 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+  <a class="github-link"
+     href="https://github.com/hosseinb1111/file-to-link-PHP"
+     target="_blank"
+     rel="noopener noreferrer"
+     aria-label="View project on GitHub"
+     title="View on GitHub">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
     </svg>
   </a>
 </div>
 HTML;
-
+    echo '</footer>';
     echo '</body></html>';
 }
 
@@ -508,172 +288,57 @@ function page_home(): void
     start('drop');
     ?>
 <div class="wrap">
-  <h1>drop</h1>
-  <p class="sub">Files and text get stored and you receive a short link. Max <?= $mb ?> MB.</p>
-
-  <button type="button" id="drop" class="drop" data-url="<?= h(u('/api/upload')) ?>">
-    <input type="file" id="file" style="position:absolute;width:0;height:0;opacity:0;pointer-events:none">
-    <div class="big">Drop a file, or click to browse</div>
-    <div class="small">up to <?= $mb ?> MB</div>
-  </button>
-
-  <div class="or">or</div>
-
-  <div>
-    <textarea id="text" placeholder="paste some text here..." spellcheck="false"></textarea>
-    <div class="row-between">
-      <span id="count">0 chars</span>
-      <button id="saveText" class="primary">save text</button>
+  <header class="hd">
+    <div class="bt">
+      <h1>drop</h1>
+      <small>Files and text get stored and you receive a short link. Max <?= $mb ?> MB.</small>
     </div>
-  </div>
+    <?php theme_toggle(); ?>
+  </header>
 
-  <div id="progress" class="progress">
-    <div class="info"><span id="pct">0%</span><span id="psize"></span></div>
-    <div class="track"><div class="fill" id="fill"></div></div>
-  </div>
+  <main class="card sec">
+    <input type="file" id="file" hidden>
 
-  <div id="result" class="result">
-    <div class="label">link</div>
-    <div class="row-between">
-      <input id="linkInput" type="text" readonly>
-      <button id="copyBtn">copy</button>
-      <a id="openBtn" class="btn primary" target="_blank" rel="noopener">open</a>
+    <button type="button" id="drop" class="drop"
+            data-url="<?= h(u('/index.php') . '?api=upload') ?>"
+            data-max="<?= MAX_UPLOAD ?>">
+      <span class="dz-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 16V4m0 0 4 4m-4-4-4 4"/>
+          <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+        </svg>
+      </span>
+      <span class="big">Drop a file, or click to browse</span>
+      <span class="small">up to <?= $mb ?> MB</span>
+    </button>
+
+    <div class="or">or</div>
+
+    <div class="f">
+      <textarea id="text" class="ta" placeholder="paste some text here..." spellcheck="false"></textarea>
+      <div class="row-between">
+        <span id="count" class="hint">0 chars</span>
+        <button id="saveText" class="b bp" type="button">save text</button>
+      </div>
     </div>
-  </div>
+
+    <div id="progress" class="progress">
+      <div class="info"><span id="pct">0%</span><span id="psize"></span></div>
+      <div class="track"><div class="fill" id="fill"></div></div>
+    </div>
+
+    <div id="result" class="result">
+      <div class="label" id="resultLabel">link</div>
+      <div class="row-between" id="linkRow">
+        <input id="linkInput" type="text" readonly aria-label="share link">
+        <button id="copyBtn" class="b bs" type="button">copy</button>
+        <a id="openBtn" class="b bs bp" target="_blank" rel="noopener">open</a>
+      </div>
+      <div id="errMsg" class="err-msg" hidden></div>
+    </div>
+  </main>
 </div>
-
-<script>
-(function () {
-  var MAX = <?= MAX_UPLOAD ?>;
-  var drop = document.getElementById('drop'),
-      file = document.getElementById('file'),
-      text = document.getElementById('text'),
-      count = document.getElementById('count'),
-      progress = document.getElementById('progress'),
-      fill = document.getElementById('fill'),
-      pct = document.getElementById('pct'),
-      psize = document.getElementById('psize'),
-      result = document.getElementById('result'),
-      linkInput = document.getElementById('linkInput'),
-      copyBtn = document.getElementById('copyBtn'),
-      openBtn = document.getElementById('openBtn'),
-      uploadUrl = drop.dataset.url;
-
-  function fmt(n) {
-    if (n < 1024) return n + ' B';
-    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-    return (n / 1048576).toFixed(2) + ' MB';
-  }
-
-  text.addEventListener('input', function () {
-    count.textContent = text.value.length.toLocaleString() + ' chars';
-  });
-
-  ['dragenter', 'dragover'].forEach(function (ev) {
-    drop.addEventListener(ev, function (e) {
-      e.preventDefault();
-      drop.classList.add('over');
-    });
-  });
-  ['dragleave', 'drop'].forEach(function (ev) {
-    drop.addEventListener(ev, function (e) {
-      e.preventDefault();
-      drop.classList.remove('over');
-    });
-  });
-  drop.addEventListener('drop', function (e) {
-    var f = e.dataTransfer.files[0];
-    if (f) doFile(f);
-  });
-  drop.addEventListener('click', function () { file.click(); });
-  file.addEventListener('change', function () {
-    if (file.files[0]) doFile(file.files[0]);
-  });
-
-  document.getElementById('saveText').addEventListener('click', function () {
-    if (!text.value.trim()) {
-      showErr('type some text first');
-      return;
-    }
-    var fd = new FormData();
-    fd.append('text', text.value);
-    send(fd, 'saving text');
-  });
-
-  function doFile(f) {
-    if (f.size > MAX) {
-      showErr('file is ' + fmt(f.size) + ', max ' + fmt(MAX));
-      return;
-    }
-    var fd = new FormData();
-    fd.append('file', f);
-    send(fd, f.name);
-  }
-
-  function send(fd, label) {
-    result.className = 'result';
-    progress.classList.add('on');
-    fill.style.width = '0%';
-    pct.textContent = '0%';
-    psize.textContent = label;
-
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', uploadUrl);
-    xhr.upload.onprogress = function (e) {
-      if (!e.lengthComputable) return;
-      var p = Math.round((e.loaded / e.total) * 100);
-      fill.style.width = p + '%';
-      pct.textContent = p + '%';
-      psize.textContent = fmt(e.loaded) + ' / ' + fmt(e.total);
-    };
-    xhr.onload = function () {
-      progress.classList.remove('on');
-      var data;
-      try { data = JSON.parse(xhr.responseText); }
-      catch (err) { showErr('server returned garbage'); return; }
-      if (!data.ok) { showErr(data.error || 'upload failed'); return; }
-      showOk(data);
-    };
-    xhr.onerror = function () {
-      progress.classList.remove('on');
-      showErr('network error');
-    };
-    xhr.send(fd);
-  }
-
-  function esc(s) {
-    return String(s).replace(/[<>&"]/g, function (c) {
-      return ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c];
-    });
-  }
-
-  function showOk(data) {
-    var full = new URL(data.url, location.href).href;
-    linkInput.value = full;
-    openBtn.href = full;
-    result.className = 'result on ok';
-    linkInput.select();
-  }
-  function showErr(msg) {
-    result.className = 'result on err';
-    result.innerHTML = '<div class="label">error</div><div>' + esc(msg) + '</div>';
-  }
-
-  copyBtn.addEventListener('click', function () {
-    var done = function () {
-      copyBtn.textContent = 'copied';
-      setTimeout(function () { copyBtn.textContent = 'copy'; }, 1200);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(linkInput.value).then(done, done);
-    } else {
-      linkInput.select();
-      document.execCommand('copy');
-      done();
-    }
-  });
-})();
-</script>
     <?php
     end_page();
 }
@@ -696,57 +361,41 @@ function page_view(string $code): void
     $raw    = u('/raw/' . $row['code']);
     $dl     = u('/dl/'  . $row['code']);
 
+    $ext = strtoupper((string)pathinfo($name, PATHINFO_EXTENSION));
+    $ext = $ext !== '' ? substr($ext, 0, 4) : 'FILE';
+
     start($name);
     ?>
 <div class="wrap">
-  <a class="back" href="<?= h(u('/')) ?>">← new drop</a>
+  <header class="hd">
+    <a class="back" href="<?= h(u('/')) ?>">← new drop</a>
+    <?php theme_toggle(); ?>
+  </header>
 
-  <div class="meta">
-    <div>
-      <div class="name"><?= h($name) ?></div>
-      <div class="info">
-        <?= h(human((int)$row['size'])) ?> ·
-        <?= h($mime) ?> ·
-        <?= h($row['created_at']) ?> UTC
+  <section class="card feat">
+    <div class="fm">
+      <div class="lg"><?= h($ext) ?></div>
+      <div class="ft2">
+        <b><?= h($name) ?></b>
+        <small><?= h(human((int)$row['size'])) ?> · <?= h($mime) ?> · <?= h($row['created_at']) ?> UTC</small>
       </div>
     </div>
-    <div class="actions">
-      <a class="btn primary" href="<?= h($dl) ?>">download</a>
-      <a class="btn" href="<?= h($raw) ?>" target="_blank" rel="noopener">raw</a>
+    <div class="fa2">
+      <a class="b bp" href="<?= h($dl) ?>">download</a>
+      <a class="b" href="<?= h($raw) ?>" target="_blank" rel="noopener">raw</a>
     </div>
-  </div>
+  </section>
 
   <?php if ($isText): ?>
-    <div class="preview"><pre id="preview"><?= h((string)$row['content']) ?></pre></div>
+    <section class="card preview"><pre id="preview"><?= h((string)$row['content']) ?></pre></section>
     <div class="row-between">
-      <span></span>
-      <button id="copyText">copy text</button>
+      <span class="hint">text snippet</span>
+      <button id="copyText" class="b bs" type="button">copy text</button>
     </div>
-    <script>
-      document.getElementById('copyText').addEventListener('click', function () {
-        var t = document.getElementById('preview').textContent;
-        var btn = document.getElementById('copyText');
-        var done = function () {
-          btn.textContent = 'copied';
-          setTimeout(function () { btn.textContent = 'copy text'; }, 1200);
-        };
-        if (navigator.clipboard) {
-          navigator.clipboard.writeText(t).then(done, done);
-        } else {
-          var ta = document.createElement('textarea');
-          ta.value = t;
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          ta.remove();
-          done();
-        }
-      });
-    </script>
   <?php elseif (strpos($mime, 'image/') === 0): ?>
-    <div class="preview"><img src="<?= h($raw) ?>" alt=""></div>
+    <section class="card preview"><img src="<?= h($raw) ?>" alt=""></section>
   <?php else: ?>
-    <div class="preview"><div class="note"><?= h($mime) ?> file — use the download button above.</div></div>
+    <section class="card preview"><div class="note"><?= h($mime) ?> file — use the download button above.</div></section>
   <?php endif; ?>
 </div>
     <?php
@@ -759,10 +408,15 @@ function page_404(): void
     start('404');
     ?>
 <div class="wrap">
-  <div class="nf">
+  <header class="hd">
+    <a class="back" href="<?= h(u('/')) ?>">← new drop</a>
+    <?php theme_toggle(); ?>
+  </header>
+
+  <div class="card nf">
     <h1>404</h1>
     <p>The link is wrong, or the item was removed.</p>
-    <a class="btn primary" href="<?= h(u('/')) ?>">back home</a>
+    <a class="b bp" href="<?= h(u('/')) ?>">back home</a>
   </div>
 </div>
     <?php
@@ -783,7 +437,7 @@ function do_upload(): void
         // and $_FILES entirely — detect that case and report it clearly.
         if (empty($_FILES) && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
             throw new RuntimeException(
-                'Upload too big for this server (post_max_size). ' .
+                'file too big for this server (post_max_size is ' . ini_get('post_max_size') . '). ' .
                 'Lower MAX_UPLOAD or raise post_max_size in the control panel.'
             );
         }
@@ -794,7 +448,7 @@ function do_upload(): void
         if ($file && ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
             if ($file['error'] !== UPLOAD_ERR_OK) {
                 $errs = [
-                    UPLOAD_ERR_INI_SIZE   => 'file exceeds upload_max_filesize',
+                    UPLOAD_ERR_INI_SIZE   => 'file exceeds server limit (upload_max_filesize is ' . ini_get('upload_max_filesize') . ')',
                     UPLOAD_ERR_FORM_SIZE  => 'file exceeds form MAX_FILE_SIZE',
                     UPLOAD_ERR_PARTIAL    => 'upload was interrupted',
                     UPLOAD_ERR_NO_TMP_DIR => 'no temp directory available',
@@ -844,15 +498,19 @@ function do_upload(): void
         $st->bindValue(7, gmdate('Y-m-d H:i:s'));
         $st->execute();
 
-        echo json_encode([
+        api_json([
             'ok'   => true,
             'code' => $code,
             'url'  => u('/' . $code),
         ]);
 
     } catch (Throwable $e) {
-        http_response_code(400);
-        echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+        error_log('[drop] upload failed: ' . $e->getMessage());
+        // Problems with the request itself are 400; anything else is a server fault.
+        api_json(
+            ['ok' => false, 'error' => $e->getMessage()],
+            $e instanceof RuntimeException ? 400 : 500
+        );
     }
 }
 
@@ -906,8 +564,25 @@ if ($b !== '' && ($uri === $b || strpos($uri, $b . '/') === 0)) {
 }
 $uri = '/' . trim($uri, '/');
 
+// Static assets — served by this router when a front-controller rewrite is in
+// place; if the web server serves them directly, this branch is never reached.
+if ($method === 'GET' || $method === 'HEAD') {
+    if ($uri === '/styles.css' && is_file(__DIR__ . '/styles.css')) {
+        header('Content-Type: text/css; charset=utf-8');
+        header('Cache-Control: public, max-age=3600');
+        readfile(__DIR__ . '/styles.css');
+        exit;
+    }
+    if ($uri === '/script.js' && is_file(__DIR__ . '/script.js')) {
+        header('Content-Type: application/javascript; charset=utf-8');
+        header('Cache-Control: public, max-age=3600');
+        readfile(__DIR__ . '/script.js');
+        exit;
+    }
+}
+
 // API
-if ($uri === '/api/upload' && $method === 'POST') {
+if ($method === 'POST' && ($uri === '/api/upload' || ($_GET['api'] ?? '') === 'upload')) {
     do_upload();
     exit;
 }
